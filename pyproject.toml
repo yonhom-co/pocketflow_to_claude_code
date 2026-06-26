@@ -1,0 +1,13 @@
+[project]
+name = "pocketflow-to-claude-code"
+version = "0.1.0"
+description = "用 PocketFlow 图编排复刻一个类 Claude Code 的 coding agent"
+requires-python = ">=3.11"
+dependencies = [
+    "pocketflow",
+    "openai",
+    "python-dotenv",
+]
+
+[tool.uv.sources]
+pocketflow = { path = "./PocketFlow", editable = true }
