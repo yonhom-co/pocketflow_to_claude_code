@@ -554,6 +554,26 @@ TOOL_SCHEMAS = [
             "required": ["todos"],
         },
     },
+    {
+        "name": "spawn_agent",
+        "description": (
+            "派生一个子 agent 处理独立子任务，返回其最终答案。"
+            "适用于：把大任务拆成独立子任务并行/隔离执行，减少主上下文占用。"
+            "传 prompt(单个任务) 或 tasks(任务列表，并行执行多个子 agent)。"
+            "子 agent 有独立会话，继承当前工作目录与工具，但不看主会话历史。"
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "string", "description": "单个子任务描述"},
+                "tasks": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "多个独立子任务，将并行执行",
+                },
+            },
+        },
+    },
 ]
 
 # name -> 实现函数（todo_write 除外，由 TodoNode 处理）

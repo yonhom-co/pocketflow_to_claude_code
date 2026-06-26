@@ -96,6 +96,8 @@ class DecideAction(Node):
                 "content": "[用户打断了你] 请停止调用工具，基于已完成的进度，向用户简述当前状态与未完成事项。",
             })
 
+        quiet = shared.get("quiet", False)  # 子 agent 静默，避免并行时输出混乱
+
         # 流式收集：text 边收边打印，tool_use 只累积
         text_parts = []
         with client.messages.stream(
@@ -109,12 +111,13 @@ class DecideAction(Node):
                 if ev.type == "content_block_delta":
                     d = ev.delta
                     if d.type == "text_delta":
-                        print(d.text, end="", flush=True)
+                        if not quiet:
+                            print(d.text, end="", flush=True)
                         text_parts.append(d.text)
             resp = stream.get_final_message()
 
         # 文本若有输出则补一个换行
-        if text_parts:
+        if text_parts and not quiet:
             print()
         return resp
 
@@ -221,6 +224,82 @@ class TodoNode(Node):
             "type": "tool_result",
             "tool_use_id": shared["current_tool"]["id"],
             "content": f"已更新 {len(exec_res)} 项任务清单",
+        })
+        if shared["pending_tools"]:
+            return "dispatch"
+        shared["messages"].append({"role": "user", "content": shared["tool_results"]})
+        shared["current_tool"] = None
+        shared["tool_results"] = []
+        return "context"
+
+
+class SubAgentNode(Node):
+    """spawn_agent：嵌套跑子 AgentFlow 处理独立子任务，结果回填主循环。
+
+    输入：
+      - prompt (str)        单任务：跑一个子 agent，返回其最终答案。
+      - tasks (list[str])   多任务：线程池并行跑多个子 agent，返回各答案。
+
+    子 agent 有独立 shared（自己的 messages），继承主 agent 的 cwd 与工具集，
+    但 quiet=True（不流式打印，避免并行输出混乱），不继承主 agent 的会话历史。
+    子 agent 自己的工具调用、上下文压缩、权限都独立生效。
+    """
+
+    def prep(self, shared):
+        return shared["current_tool"]
+
+    def exec(self, tool):
+        from flow import build_subagent_flow  # 惰性导入，避免循环依赖
+
+        inp = tool.get("input", {})
+        tasks = inp.get("tasks")
+        if tasks:
+            return self._run_parallel(tasks, build_subagent_flow)
+        prompt = inp.get("prompt", "")
+        if not prompt:
+            return {"ok": False, "content": "spawn_agent 需要 prompt 或 tasks 参数"}
+        return self._run_one(prompt, build_subagent_flow)
+
+    def _run_one(self, prompt, build_flow_fn):
+        """跑单个子 agent，返回 {ok, content}。"""
+        try:
+            flow = build_flow_fn()
+            shared = {"user_input": prompt, "quiet": True}
+            flow.run(shared)
+            answer = shared.get("answer", "(子 agent 未给出最终答案)")
+            return {"ok": True, "content": answer}
+        except Exception as e:
+            return {"ok": False, "content": f"子 agent 失败: {type(e).__name__}: {e}"}
+
+    def _run_parallel(self, tasks, build_flow_fn):
+        """线程池并行跑多个子 agent。"""
+        from concurrent.futures import ThreadPoolExecutor
+
+        results = [None] * len(tasks)
+
+        def run_idx(i, prompt):
+            return i, self._run_one(prompt, build_flow_fn)
+
+        max_workers = min(len(tasks), 4)  # 限制并发，避免限流
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            futures = [pool.submit(run_idx, i, p) for i, p in enumerate(tasks)]
+            for f in futures:
+                i, res = f.result()
+                results[i] = res
+
+        # 汇总各子任务结果
+        lines = []
+        for i, r in enumerate(results):
+            status = "✓" if r["ok"] else "✗"
+            lines.append(f"### 子任务 {i+1} {status}\n{r['content']}")
+        return {"ok": True, "content": "\n\n".join(lines)}
+
+    def post(self, shared, prep_res, exec_res):
+        shared["tool_results"].append({
+            "type": "tool_result",
+            "tool_use_id": shared["current_tool"]["id"],
+            "content": exec_res["content"],
+            "is_error": not exec_res["ok"],
         })
         if shared["pending_tools"]:
             return "dispatch"

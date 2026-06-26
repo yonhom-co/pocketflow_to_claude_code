@@ -58,8 +58,8 @@ RULES = {
     },
 }
 
-# 只读工具，无需权限检查
-READONLY_TOOLS = {"read_file", "list_dir", "glob", "grep", "web_fetch", "web_search", "todo_write"}
+# 只读工具，无需权限检查（spawn_agent 本身只启动子 agent，子 agent 内部工具各自过权限）
+READONLY_TOOLS = {"read_file", "list_dir", "glob", "grep", "web_fetch", "web_search", "todo_write", "spawn_agent"}
 
 # 副作用文件工具 → 归类到 file_write 规则
 FILE_WRITE_TOOLS = {"write_file", "edit_file", "multi_edit", "notebook_edit"}
