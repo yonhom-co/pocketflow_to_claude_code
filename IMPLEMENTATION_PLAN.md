@@ -224,7 +224,15 @@ class ToolNode(Node):
 
 ### Step 7.2 并行批处理
 
-- 用 `AsyncParallelBatchNode` 同时处理多个独立子任务（如多文件审查）
+- 多个独立子任务并行执行（如多文件审查）
+
+> **实际实现偏离说明**：未使用 PocketFlow 的 `AsyncParallelBatchNode`，改用标准库
+> `ThreadPoolExecutor`。原因：`AsyncParallelBatchNode` 的并行粒度是「节点 exec」而非「整条子 Flow」，
+> 要用它跑并行子 agent，需把子 Flow 塞进一个 async batch node 的 exec，并要求主循环整体
+> 改为 `AsyncFlow`/`AsyncNode`——牵连 DecideAction/ToolNode/ContextManager 全部异步化，且
+> anthropic SDK 的同步 `.stream()` 与 async 混用别扭。权衡后用线程池：每个子 agent 在独立线程
+> 跑同步子 Flow，互不干扰，改动最小最稳。**目标（多任务并行）已达成**，验证 4 任务并行 23.8s。
+> 若未来主循环整体异步化，可再迁移到 `AsyncParallelBatchNode`。
 
 ---
 
