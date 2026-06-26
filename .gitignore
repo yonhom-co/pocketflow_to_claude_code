@@ -6,3 +6,6 @@ __pycache__/
 .claude/settings.local.json
 # 已克隆的外部框架依赖（本地路径引用，不入本仓库）
 PocketFlow/
+# 本地测试/运行产物
+_inttest/
+note.txt

@@ -74,19 +74,47 @@ class End(Node):
 
 
 class DecideAction(Node):
-    """调 LLM（带工具 + prompt cache），决定下一步。"""
+    """调 LLM（流式 + 工具 + prompt cache），决定下一步。
+
+    流式：逐 token 打印 text（打字效果），tool_use 的 input 增量累积但不打印。
+    中断：若 shared["interrupt"] 被置位（Ctrl+C），在请求前注入一条「用户打断了你」
+    的 user 消息并清除标志，让模型基于已有上下文优雅收尾。
+    """
 
     def prep(self, shared):
-        return shared["messages"]
+        return shared
 
-    def exec(self, messages):
-        resp = client.messages.create(
+    def exec(self, shared):
+        messages = shared["messages"]
+
+        # 中断处理：注入打断提示，让模型收尾而非继续工具循环
+        if shared.get("interrupt"):
+            shared["interrupt"] = False
+            messages.append({
+                "role": "user",
+                "content": "[用户打断了你] 请停止调用工具，基于已完成的进度，向用户简述当前状态与未完成事项。",
+            })
+
+        # 流式收集：text 边收边打印，tool_use 只累积
+        text_parts = []
+        with client.messages.stream(
             model=MODEL,
             system=_SYSTEM_BLOCK,
             messages=messages,
             tools=_TOOLS_CACHED,
             max_tokens=MAX_TOKENS,
-        )
+        ) as stream:
+            for ev in stream:
+                if ev.type == "content_block_delta":
+                    d = ev.delta
+                    if d.type == "text_delta":
+                        print(d.text, end="", flush=True)
+                        text_parts.append(d.text)
+            resp = stream.get_final_message()
+
+        # 文本若有输出则补一个换行
+        if text_parts:
+            print()
         return resp
 
     def post(self, shared, prep_res, exec_res):
@@ -104,11 +132,8 @@ class DecideAction(Node):
             shared["tool_results"] = []
             return "tool"
 
-        # 无工具调用 → 打印正文，结束
-        text = "".join(
-            b.text for b in exec_res.content if b.type == "text"
-        )
-        print(text)
+        # 无工具调用 → 文本已在 exec 流式打印过，保存答案并结束
+        text = "".join(b.text for b in exec_res.content if b.type == "text")
         shared["answer"] = text
         return "done"
 

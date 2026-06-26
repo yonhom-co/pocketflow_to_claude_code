@@ -1,16 +1,17 @@
 """AgentFlow 入口。
 
 图：
-    Prepare ─decide─▶ Decide ─tool─▶ Dispatcher ─<tool_name>─▶ ToolNode
-                       ▲                                  │
-                       │decide                            │dispatch（还有工具）
-                       └──────────────────────────────────┘
-    Decide ─done─▶ (结束)
+    Prepare ─context─▶ ContextManager ─decide─▶ Decide ─tool─▶ Dispatcher ─▶ ToolNode
+                          ▲                                                      │
+                          └── context ─────────────────────────────────────────┘
+    Decide ─done─▶ End
 
 运行：uv run python src/main.py [用户指令]
 工作目录默认为当前目录，可用 PFCC_CWD 环境变量覆盖（用于测试）。
+流式输出：Decide 流式打印文本。Ctrl+C：置中断标志，下轮 Decide 注入打断提示让模型收尾。
 """
 import os
+import signal
 import sys
 
 from pocketflow import Flow
@@ -65,7 +66,29 @@ def main():
     print(f"用户: {user_input}\n工作目录: {os.getcwd()}\n" + "=" * 60)
     flow = build_flow()
     shared = {"user_input": user_input}
-    flow.run(shared)
+
+    # Ctrl+C：置中断标志，让下一轮 Decide 优雅收尾而非硬终止。
+    # 第一次中断设标志；连续第二次中断才真正退出。
+    state = {"count": 0}
+
+    def on_sigint(signum, frame):
+        state["count"] += 1
+        if state["count"] >= 2:
+            print("\n[强制退出]", flush=True)
+            sys.exit(130)
+        shared["interrupt"] = True
+        print("\n[中断请求已记录，将在当前步骤完成后让模型收尾；再按一次 Ctrl+C 强制退出]", flush=True)
+
+    prev_handler = signal.signal(signal.SIGINT, on_sigint)
+
+    try:
+        flow.run(shared)
+    except KeyboardInterrupt:
+        # 极端情况下仍漏出的中断：直接结束
+        print("\n[已中断]")
+    finally:
+        signal.signal(signal.SIGINT, prev_handler)
+
     print("\n" + "=" * 60)
     print(f"轮次结束。共 {len(shared.get('messages', []))} 条消息。")
 
