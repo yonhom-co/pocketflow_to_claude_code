@@ -207,14 +207,9 @@ wheels = [
 ]
 
 [[package]]
-name = "pocketflow"
-version = "0.0.3"
-source = { editable = "PocketFlow" }
-
-[[package]]
-name = "pocketflow-to-claude-code"
+name = "pfcc"
 version = "0.1.0"
-source = { virtual = "." }
+source = { editable = "." }
 dependencies = [
     { name = "anthropic" },
     { name = "pocketflow" },
@@ -227,6 +222,11 @@ requires-dist = [
     { name = "pocketflow", editable = "PocketFlow" },
     { name = "python-dotenv" },
 ]
+
+[[package]]
+name = "pocketflow"
+version = "0.0.3"
+source = { editable = "PocketFlow" }
 
 [[package]]
 name = "pydantic"

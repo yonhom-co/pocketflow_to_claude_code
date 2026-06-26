@@ -42,13 +42,18 @@ if _TOOLS_CACHED:
 
 
 class Prepare(Node):
-    """把用户输入注入为初始 user message。"""
+    """把用户输入追加为一条 user message。
+
+    多轮 REPL 下 messages 已存在，则追加（保留历史）；首次则初始化。
+    """
 
     def prep(self, shared):
         return shared.get("user_input", "")
 
     def post(self, shared, prep_res, exec_res):
-        shared["messages"] = [{"role": "user", "content": prep_res}]
+        shared.setdefault("messages", []).append(
+            {"role": "user", "content": prep_res}
+        )
         return "context"
 
 

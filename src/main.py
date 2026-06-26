@@ -1,34 +1,39 @@
-"""AgentFlow 入口。
+"""PFCC —— 命令行 coding agent 入口（REPL）。
 
 图：
     Prepare ─context─▶ ContextManager ─decide─▶ Decide ─tool─▶ Dispatcher ─▶ <ToolNode|TodoNode|SubAgentNode>
                           ▲                                                                     │
                           └── context ─────────────────────────────────────────────────────────┘
     Decide ─done─▶ End
-    SubAgentNode 内部嵌套跑 build_subagent_flow()，独立 shared、继承 cwd、quiet 不打印。
 
-运行：uv run python src/main.py [用户指令]
-工作目录默认为当前目录，可用 PFCC_CWD 环境变量覆盖（用于测试）。
-流式输出：Decide 流式打印文本。Ctrl+C：置中断标志，下轮 Decide 注入打断提示让模型收尾。
+用法：
+    pfcc                      # 进入 REPL（多轮对话）
+    pfcc "一次任务"           # 单次执行后退出
+    pfcc --resume <id>        # 恢复会话
+    pfcc --list               # 列出会话
+
+斜杠命令（REPL 内）：
+    /exit /quit   退出
+    /clear        清空当前会话历史
+    /save [id]    保存会话
+    /sessions     列出会话
+    !<command>    直接执行 shell 命令（不经 agent）
+
+工作目录默认为当前目录，可用 PFCC_CWD 覆盖（测试用）。
 """
 import os
 import signal
+import subprocess
 import sys
 
 from flow import build_flow
+from session import list_sessions, load, new_session_id, save
+
+BANNER = "PFCC — PocketFlow coding agent。输入任务，或 /exit 退出。"
 
 
-def main():
-    cwd = os.environ.get("PFCC_CWD")
-    if cwd:
-        os.chdir(cwd)
-    user_input = " ".join(sys.argv[1:]) or "列出当前目录有哪些文件，然后读 README.md 总结这个项目是做什么的。"
-    print(f"用户: {user_input}\n工作目录: {os.getcwd()}\n" + "=" * 60)
-    flow = build_flow()
-    shared = {"user_input": user_input}
-
-    # Ctrl+C：置中断标志，让下一轮 Decide 优雅收尾而非硬终止。
-    # 第一次中断设标志；连续第二次中断才真正退出。
+def _setup_sigint(shared):
+    """Ctrl+C：第一次置中断标志让模型收尾，第二次强制退出。"""
     state = {"count": 0}
 
     def on_sigint(signum, frame):
@@ -37,20 +42,121 @@ def main():
             print("\n[强制退出]", flush=True)
             sys.exit(130)
         shared["interrupt"] = True
-        print("\n[中断请求已记录，将在当前步骤完成后让模型收尾；再按一次 Ctrl+C 强制退出]", flush=True)
+        print("\n[中断已记录，当前步骤完成后让模型收尾；再按一次 Ctrl+C 强制退出]", flush=True)
 
-    prev_handler = signal.signal(signal.SIGINT, on_sigint)
+    return signal.signal(signal.SIGINT, on_sigint)
 
+
+def run_turn(flow, shared):
+    """跑一轮主流程（用户输入已在 shared['user_input']）。"""
+    prev = _setup_sigint(shared)
     try:
         flow.run(shared)
     except KeyboardInterrupt:
-        # 极端情况下仍漏出的中断：直接结束
         print("\n[已中断]")
     finally:
-        signal.signal(signal.SIGINT, prev_handler)
+        signal.signal(signal.SIGINT, prev)
 
-    print("\n" + "=" * 60)
-    print(f"轮次结束。共 {len(shared.get('messages', []))} 条消息。")
+
+def repl(shared, session_id):
+    """多轮交互循环。"""
+    flow = build_flow()
+    print(BANNER)
+    if shared.get("messages"):
+        print(f"(已恢复会话 {session_id}，{len(shared['messages'])} 条历史消息)")
+    while True:
+        try:
+            line = input("\n> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            break
+        if not line:
+            continue
+
+        # 斜杠命令
+        if line.startswith("/"):
+            cmd = line[1:].split(maxsplit=1)
+            name = cmd[0]
+            if name in ("exit", "quit"):
+                break
+            if name == "clear":
+                shared["messages"] = []
+                shared["todos"] = []
+                print("[已清空会话历史]")
+                continue
+            if name == "save":
+                sid = cmd[1].strip() if len(cmd) > 1 else session_id
+                path = save(sid, shared)
+                print(f"[已保存会话 {sid} → {path}]")
+                continue
+            if name == "sessions":
+                for s in list_sessions():
+                    print(f"  {s}")
+                continue
+            print(f"未知命令: /{name}")
+            continue
+
+        # !command 直接跑 shell
+        if line.startswith("!"):
+            res = subprocess.run(
+                line[1:], shell=True, cwd=os.getcwd(),
+                capture_output=True, text=True,
+            )
+            out = res.stdout + (("\n" + res.stderr) if res.stderr else "")
+            print(out or "(无输出)")
+            continue
+
+        # 普通任务：交给 agent
+        shared["user_input"] = line
+        run_turn(flow, shared)
+
+
+def main():
+    args = sys.argv[1:]
+
+    # --list
+    if args and args[0] == "--list":
+        for s in list_sessions():
+            print(s)
+        return
+
+    # --resume <id>
+    shared = {"messages": [], "todos": []}
+    session_id = new_session_id()
+    if args and args[0] == "--resume" and len(args) >= 2:
+        session_id = args[1]
+        try:
+            data = load(session_id)
+        except FileNotFoundError:
+            print(f"会话不存在: {session_id}")
+            return
+        shared["messages"] = data.get("messages", [])
+        shared["todos"] = data.get("todos", [])
+        if data.get("cwd"):
+            os.chdir(data["cwd"])
+        args = args[2:]  # 剩余作为一次性任务
+
+    cwd = os.environ.get("PFCC_CWD")
+    if cwd:
+        os.chdir(cwd)
+
+    # 单次任务模式：pfcc "做某事"
+    if args:
+        user_input = " ".join(args)
+        print(f"用户: {user_input}\n工作目录: {os.getcwd()}\n" + "=" * 60)
+        shared["user_input"] = user_input
+        run_turn(build_flow(), shared)
+        # 单次执行后自动保存
+        path = save(session_id, shared)
+        print(f"\n[会话 {session_id} 已保存 → {path}]")
+        return
+
+    # REPL 模式
+    print(f"工作目录: {os.getcwd()}    会话: {session_id}")
+    repl(shared, session_id)
+    # 退出时保存
+    path = save(session_id, shared)
+    print(f"[会话 {session_id} 已保存 → {path}]")
 
 
 if __name__ == "__main__":

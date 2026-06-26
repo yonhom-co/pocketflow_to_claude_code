@@ -1,5 +1,5 @@
 [project]
-name = "pocketflow-to-claude-code"
+name = "pfcc"
 version = "0.1.0"
 description = "用 PocketFlow 图编排复刻一个类 Claude Code 的 coding agent"
 requires-python = ">=3.11"
@@ -9,5 +9,16 @@ dependencies = [
     "python-dotenv",
 ]
 
+[project.scripts]
+pfcc = "_entry:main"
+
 [tool.uv.sources]
 pocketflow = { path = "./PocketFlow", editable = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+# 只打包 src 下的源码与入口模块
+packages = ["src", "_entry.py"]
