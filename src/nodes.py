@@ -139,3 +139,38 @@ class ToolNode(Node):
 # 动态生成每个工具对应的 ToolNode 子类实例
 def make_tool_node(name):
     return type(f"{name.title().replace('_','')}Node", (ToolNode,), {"tool_name": name})()
+
+
+class TodoNode(Node):
+    """todo_write：把任务清单写入 shared，不入文件系统。
+
+    与 ToolNode 流程一致（执行→累积 tool_result→回边），只是执行体不同。
+    覆盖式更新：传入的 todos 整体替换 shared["todos"]。
+    """
+
+    def prep(self, shared):
+        return shared["current_tool"]
+
+    def exec(self, tool):
+        todos = tool.get("input", {}).get("todos", [])
+        return todos
+
+    def post(self, shared, prep_res, exec_res):
+        shared["todos"] = exec_res
+        # 打印当前清单，便于观察
+        print("\n[Todo]")
+        for t in exec_res:
+            mark = {"pending": " ", "in_progress": ">", "completed": "x"}.get(t.get("status"), " ")
+            print(f"  [{mark}] {t.get('subject','')}")
+        print()
+        shared["tool_results"].append({
+            "type": "tool_result",
+            "tool_use_id": shared["current_tool"]["id"],
+            "content": f"已更新 {len(exec_res)} 项任务清单",
+        })
+        if shared["pending_tools"]:
+            return "dispatch"
+        shared["messages"].append({"role": "user", "content": shared["tool_results"]})
+        shared["current_tool"] = None
+        shared["tool_results"] = []
+        return "decide"
