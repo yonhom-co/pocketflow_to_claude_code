@@ -21,17 +21,8 @@ from pocketflow import Node
 
 from context import compact_if_needed, estimate_tokens
 from llm import MAX_TOKENS, MODEL, client
+from prompt import SYSTEM_PROMPT
 from tools.registry import TOOL_FUNCTIONS, TOOL_SCHEMAS
-
-
-SYSTEM_PROMPT = """你是 PocketFlow 实现的命令行 coding agent（类似 Claude Code 的复刻版）。
-你可以通过工具读写文件、运行 shell 命令来完成用户的编程任务。
-
-工作准则：
-- 先用 list_dir / read_file 了解现状，再动手修改。
-- 修改前务必读取目标文件，确认要改的内容真实存在。
-- 一次只做必要的事，工具调用要具体、参数要完整。
-- 完成任务后用自然语言向用户汇报结果，不要再调用工具。"""
 
 
 def _blocks_to_dicts(blocks):
