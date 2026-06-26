@@ -21,6 +21,7 @@ from pocketflow import Node
 
 from context import compact_if_needed, estimate_tokens
 from llm import MAX_TOKENS, MODEL, client
+import permissions
 from prompt import SYSTEM_PROMPT
 from tools.registry import TOOL_FUNCTIONS, TOOL_SCHEMAS
 
@@ -158,6 +159,10 @@ class ToolNode(Node):
         return shared["current_tool"]
 
     def exec(self, tool):
+        # 权限门禁：副作用工具先过 permissions.decide，拒绝则不执行，错误回喂 LLM
+        allowed, reason = permissions.decide(self.tool_name, tool.get("input", {}))
+        if not allowed:
+            return {"ok": False, "content": f"[权限拒绝] {reason}（工具 {self.tool_name} 未执行）"}
         fn = TOOL_FUNCTIONS[self.tool_name]
         try:
             return {"ok": True, "content": fn(tool["input"])}
