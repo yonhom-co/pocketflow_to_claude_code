@@ -15,7 +15,15 @@ import sys
 
 from pocketflow import Flow
 
-from nodes import DecideAction, End, Prepare, TodoNode, ToolDispatcher, make_tool_node
+from nodes import (
+    ContextManager,
+    DecideAction,
+    End,
+    Prepare,
+    TodoNode,
+    ToolDispatcher,
+    make_tool_node,
+)
 from tools.registry import TOOL_FUNCTIONS
 
 
@@ -25,11 +33,13 @@ SPECIAL_NODES = {"todo_write": TodoNode}
 
 def build_flow() -> Flow:
     prepare = Prepare()
+    ctx = ContextManager()
     decide = DecideAction(max_retries=3, wait=5)  # LLM 限流时退避重试
     dispatcher = ToolDispatcher()
     end = End()
 
-    prepare - "decide" >> decide
+    prepare - "context" >> ctx
+    ctx - "decide" >> decide
     decide - "tool" >> dispatcher
     decide - "done" >> end
 
@@ -42,7 +52,7 @@ def build_flow() -> Flow:
             node = make_tool_node(name)
         dispatcher - name >> node
         node - "dispatch" >> dispatcher  # 还有工具 → 回 Dispatcher
-        node - "decide" >> decide         # 工具执行完 → 回 Decide
+        node - "context" >> ctx           # 工具执行完 → 经 ContextManager → Decide
 
     return Flow(start=prepare)
 

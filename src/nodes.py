@@ -1,10 +1,12 @@
 """Agent 主循环的节点实现。
 
 图结构：
-    Prepare ─▶ Decide ─▶ Dispatcher ─▶ <ToolNode> ─┐
-                 ▲                       │          │
-                 │                       └─ (还有待执行工具) ─▶ Dispatcher
-                 └──────────── (工具全部执行完) ────────────┘
+    Prepare ─▶ ContextManager ─▶ Decide ─▶ Dispatcher ─▶ <ToolNode> ─┐
+                   ▲                  ▲                  │           │
+                   │                  │     (还有待执行工具) ─▶ Dispatcher
+                   └── (工具执行完) ───┘                              │
+                                                                       │
+    ToolNode/TodoNode 执行完 → ContextManager（检查是否需压缩）→ Decide
     Decide 在 stop_reason != tool_use 时返回 "done" 结束。
 
 shared 状态：
@@ -13,8 +15,11 @@ shared 状态：
     current_tool      : dict         Dispatcher 弹出、正在交给 ToolNode 执行的块
     tool_results      : list[dict]   本轮累积的 tool_result 块，结束后作为一条 user 消息回填
 """
+import copy
+
 from pocketflow import Node
 
+from context import compact_if_needed, estimate_tokens
 from llm import MAX_TOKENS, MODEL, client
 from tools.registry import TOOL_FUNCTIONS, TOOL_SCHEMAS
 
@@ -34,6 +39,16 @@ def _blocks_to_dicts(blocks):
     return [b.model_dump(exclude_none=True) for b in blocks]
 
 
+# system 与 tools 打上 cache_control，命中 5 分钟 prompt cache，降本提速。
+# Ark 端点实测接受 cache_control（首调 cache_read=0 属正常）。
+_SYSTEM_BLOCK = [
+    {"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}
+]
+_TOOLS_CACHED = copy.deepcopy(TOOL_SCHEMAS)
+if _TOOLS_CACHED:
+    _TOOLS_CACHED[-1]["cache_control"] = {"type": "ephemeral"}
+
+
 class Prepare(Node):
     """把用户输入注入为初始 user message。"""
 
@@ -42,6 +57,23 @@ class Prepare(Node):
 
     def post(self, shared, prep_res, exec_res):
         shared["messages"] = [{"role": "user", "content": prep_res}]
+        return "context"
+
+
+class ContextManager(Node):
+    """在每次 Decide 前检查 token 预算，超阈值则压缩历史。
+
+    压缩以「轮」为单位，保证 tool_use/tool_result 配对不被切断。
+    """
+
+    def prep(self, shared):
+        return shared["messages"]
+
+    def post(self, shared, prep_res, exec_res):
+        new_messages, compacted, info = compact_if_needed(shared["messages"])
+        if compacted:
+            print(f"[Context] {info}")
+            shared["messages"] = new_messages
         return "decide"
 
 
@@ -51,7 +83,7 @@ class End(Node):
 
 
 class DecideAction(Node):
-    """调 LLM（带工具），决定下一步。"""
+    """调 LLM（带工具 + prompt cache），决定下一步。"""
 
     def prep(self, shared):
         return shared["messages"]
@@ -59,9 +91,9 @@ class DecideAction(Node):
     def exec(self, messages):
         resp = client.messages.create(
             model=MODEL,
-            system=SYSTEM_PROMPT,
+            system=_SYSTEM_BLOCK,
             messages=messages,
-            tools=TOOL_SCHEMAS,
+            tools=_TOOLS_CACHED,
             max_tokens=MAX_TOKENS,
         )
         return resp
@@ -124,7 +156,8 @@ class ToolNode(Node):
             "content": exec_res["content"],
             "is_error": not exec_res["ok"],
         })
-        # 还有待执行工具 → 回 Dispatcher；否则把所有 tool_result 作为一条 user 消息回填，回 Decide
+        # 还有待执行工具 → 回 Dispatcher；否则把所有 tool_result 作为一条 user 消息回填，
+        # 经 ContextManager 检查压缩后回 Decide
         if shared["pending_tools"]:
             return "dispatch"
         shared["messages"].append({
@@ -133,7 +166,7 @@ class ToolNode(Node):
         })
         shared["current_tool"] = None
         shared["tool_results"] = []
-        return "decide"
+        return "context"
 
 
 # 动态生成每个工具对应的 ToolNode 子类实例
@@ -173,4 +206,4 @@ class TodoNode(Node):
         shared["messages"].append({"role": "user", "content": shared["tool_results"]})
         shared["current_tool"] = None
         shared["tool_results"] = []
-        return "decide"
+        return "context"
