@@ -5,7 +5,7 @@ description = "用 PocketFlow 图编排复刻一个类 Claude Code 的 coding ag
 requires-python = ">=3.11"
 dependencies = [
     "pocketflow",
-    "openai",
+    "anthropic",
     "python-dotenv",
 ]
 

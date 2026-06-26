@@ -1,45 +1,51 @@
-"""阶段一最小骨架：读输入 → LLM 回答 → 打印。
+"""AgentFlow 入口。
 
-运行：uv run python src/main.py
+图：
+    Prepare ─decide─▶ Decide ─tool─▶ Dispatcher ─<tool_name>─▶ ToolNode
+                       ▲                                  │
+                       │decide                            │dispatch（还有工具）
+                       └──────────────────────────────────┘
+    Decide ─done─▶ (结束)
+
+运行：uv run python src/main.py [用户指令]
 """
-from pocketflow import Flow, Node
+import sys
 
-from llm import call_llm
+from pocketflow import Flow
 
-
-class Prepare(Node):
-    """把用户输入装进 shared，作为会话的初始 message。"""
-
-    def prep(self, shared):
-        return shared["user_input"]
-
-    def post(self, shared, prep_res, exec_res):
-        shared["messages"] = [{"role": "user", "content": prep_res}]
-        return "default"
+from nodes import DecideAction, End, Prepare, ToolDispatcher, make_tool_node
+from tools.registry import TOOL_FUNCTIONS
 
 
-class AskLLM(Node):
-    """调 LLM，打印回复并写入 shared。"""
+def build_flow() -> Flow:
+    prepare = Prepare()
+    decide = DecideAction(max_retries=3, wait=5)  # LLM 限流时退避重试
+    dispatcher = ToolDispatcher()
+    end = End()
 
-    def prep(self, shared):
-        return shared["messages"]
+    prepare - "decide" >> decide
+    decide - "tool" >> dispatcher
+    decide - "done" >> end
 
-    def exec(self, messages):
-        return call_llm(messages)
+    # 每个工具一条边：Dispatcher 按工具名路由 → 对应 ToolNode
+    for name in TOOL_FUNCTIONS:
+        node = make_tool_node(name)
+        dispatcher - name >> node
+        node - "dispatch" >> dispatcher  # 还有工具 → 回 Dispatcher
+        node - "decide" >> decide         # 工具执行完 → 回 Decide
 
-    def post(self, shared, prep_res, exec_res):
-        print(exec_res)
-        shared["answer"] = exec_res
-        return "done"
-
-
-def build_flow():
-    prepare, ask = Prepare(), AskLLM()
-    prepare >> ask
     return Flow(start=prepare)
 
 
-if __name__ == "__main__":
+def main():
+    user_input = " ".join(sys.argv[1:]) or "列出当前目录有哪些文件，然后读 README.md 总结这个项目是做什么的。"
+    print(f"用户: {user_input}\n" + "=" * 60)
     flow = build_flow()
-    shared = {"user_input": "你好，请用一句话介绍你自己。"}
+    shared = {"user_input": user_input}
     flow.run(shared)
+    print("\n" + "=" * 60)
+    print(f"轮次结束。共 {len(shared.get('messages', []))} 条消息。")
+
+
+if __name__ == "__main__":
+    main()
